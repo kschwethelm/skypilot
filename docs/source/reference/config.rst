@@ -2978,7 +2978,7 @@ Partitions SkyPilot may use (optional).
 
 SkyPilot lists and schedules on these partitions only.
 Other partitions are hidden from ``sky gpus list`` and the dashboard, and a
-task that names one of them in ``--infra`` finds no resources.
+task that names one of them in ``--infra`` is rejected.
 Tasks that name no partition are placed on an allowed partition, even when
 the cluster's default partition is not allowed.
 Include the partitions named in ``gpu_partition_map`` and ``cpu_partition``.
