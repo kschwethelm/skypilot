@@ -10,8 +10,10 @@ import os
 import pathlib
 import shutil
 import socket
+import subprocess
 import sys
 import time
+from typing import List
 
 import colorama
 
@@ -71,6 +73,38 @@ def _get_ip_address() -> str:
     # which resolves hostnames the same way. Using `hostname -I` can return
     # Docker bridge IPs (172.17.x.x) first, causing IP mismatch errors.
     return socket.gethostbyname(socket.gethostname())
+
+
+def _get_interface_ips() -> List[str]:
+    """Get the IPv4 addresses of the current node's network interfaces."""
+    try:
+        result = subprocess.run(['hostname', '-I'],
+                                capture_output=True,
+                                text=True,
+                                check=True,
+                                timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return result.stdout.split()
+
+
+def _get_node_index(cluster_ips: List[str]) -> int:
+    """Get the index of the current node in cluster_ips.
+
+    Some systems map a node's own hostname to a loopback address in
+    /etc/hosts (e.g. 127.0.1.1 on Debian), while every other host resolves
+    it to the node's real address. If the resolved address is not one of
+    the cluster IPs, the addresses of the node's network interfaces are
+    tried instead.
+    """
+    ip_addr = _get_ip_address()
+    if ip_addr in cluster_ips:
+        return cluster_ips.index(ip_addr)
+    for interface_ip in _get_interface_ips():
+        if interface_ip in cluster_ips:
+            return cluster_ips.index(interface_ip)
+    raise RuntimeError(f'IP address {ip_addr} not found in '
+                       f'cluster IPs: {cluster_ips}')
 
 
 def _get_job_node_ips() -> str:
@@ -204,12 +238,8 @@ def main():
 
     # Determine node index from IP (like Ray's cluster_ips_to_node_id)
     cluster_ips = args.cluster_ips.split(',')
-    ip_addr = _get_ip_address()
-    try:
-        node_idx = cluster_ips.index(ip_addr)
-    except ValueError as e:
-        raise RuntimeError(f'IP address {ip_addr} not found in '
-                           f'cluster IPs: {cluster_ips}') from e
+    node_idx = _get_node_index(cluster_ips)
+    ip_addr = cluster_ips[node_idx]
     node_name = 'head' if node_idx == 0 else f'worker{node_idx}'
 
     # Log files are written to a shared filesystem, so each node must use a

@@ -262,3 +262,35 @@ def test_failed_task_skips_barrier(tmp_path, monkeypatch):
         slurm.main()
 
     assert exit_info.value.code == 1
+
+
+class TestGetNodeIndex:
+    """Test _get_node_index()."""
+
+    def test_resolved_address_in_cluster_ips(self, monkeypatch):
+        monkeypatch.setattr(slurm, '_get_ip_address', lambda: '10.0.0.2')
+        monkeypatch.setattr(
+            slurm, '_get_interface_ips',
+            lambda: pytest.fail('interfaces must not be queried'))
+        assert slurm._get_node_index(['10.0.0.1', '10.0.0.2']) == 1
+
+    def test_loopback_hostname_falls_back_to_interfaces(self, monkeypatch):
+        """/etc/hosts maps the hostname to 127.0.1.1, as on Debian."""
+        monkeypatch.setattr(slurm, '_get_ip_address', lambda: '127.0.1.1')
+        monkeypatch.setattr(slurm, '_get_interface_ips',
+                            lambda: ['172.17.0.1', '10.0.0.2'])
+        assert slurm._get_node_index(['10.0.0.1', '10.0.0.2']) == 1
+
+    def test_unknown_address_raises(self, monkeypatch):
+        monkeypatch.setattr(slurm, '_get_ip_address', lambda: '127.0.1.1')
+        monkeypatch.setattr(slurm, '_get_interface_ips', lambda: ['172.17.0.1'])
+        with pytest.raises(RuntimeError, match='127.0.1.1'):
+            slurm._get_node_index(['10.0.0.1'])
+
+    def test_interface_ips_empty_when_hostname_fails(self, monkeypatch):
+
+        def fail(*args, **kwargs):
+            raise subprocess.CalledProcessError(1, 'hostname')
+
+        monkeypatch.setattr(slurm.subprocess, 'run', fail)
+        assert not slurm._get_interface_ips()
