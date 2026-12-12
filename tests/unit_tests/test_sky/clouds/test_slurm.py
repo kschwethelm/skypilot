@@ -2718,11 +2718,11 @@ srun() {{
                ) in keeper_line
         # Outer retry loop: the batch script restarts the step itself.
         assert keeper_line.endswith('sleep 5; done ) &')
-        # Head node is resolved in-script from the allocation.
-        # The head node is resolved inside the retry loop, like get_job_nodes().
-        assert ('SKY_HEAD_NODE=$(scontrol show hostnames '
-                '"$(squeue -h --jobs "$SLURM_JOB_ID" -o %N)" | head -n1); '
+        # A single-node job runs the keeper on the batch script's own node,
+        # without `scontrol`, which some sites disable on compute nodes.
+        assert ('SKY_HEAD_NODE=$SLURMD_NODENAME; '
                 '[ -n "$SKY_HEAD_NODE" ] && srun') in keeper_line
+        assert 'scontrol' not in keeper_line
         # The loop runs the start spec from the runtime dir, foreground.
         assert constants.SKYLET_START_FILE in keeper_line
         assert 'while true; do' in keeper_line
@@ -2732,6 +2732,33 @@ srun() {{
                 in keeper_line)
         # Non-container keeper must not attach to a pyxis container.
         assert '--container-name' not in keeper_line
+
+    @patch('sky.provision.slurm.instance._wait_for_job_nodes')
+    @patch('sky.provision.slurm.instance.slurm_utils.get_proctrack_type')
+    @patch('sky.provision.slurm.instance.slurm_utils.get_partition_info')
+    @patch('sky.provision.slurm.instance.slurm.SlurmClient')
+    @patch('sky.provision.slurm.instance.command_runner.'
+           'SlurmLoginNodeCommandRunner')
+    def test_skylet_keeper_block_multi_node(self, mock_ssh_runner,
+                                            mock_slurm_client,
+                                            mock_get_partition_info,
+                                            mock_get_proctrack_type,
+                                            mock_wait_for_job_nodes):
+        """A multi-node keeper resolves the head node like get_job_nodes()."""
+        self._setup_mocks(mock_ssh_runner, mock_slurm_client,
+                          mock_get_partition_info, 'cpus')
+        mock_get_proctrack_type.return_value = 'cgroup'
+
+        config = self._make_non_container_config(cpus=2)
+        config.count = 2
+        script = self._run_and_capture_script('test-keeper-multi', config)
+
+        keeper_idx = script.index('( while true; do SKY_HEAD_NODE=')
+        keeper_line = script[keeper_idx:script.index('\n', keeper_idx)]
+        assert ('SKY_HEAD_NODE=$(scontrol show hostnames '
+                '"$(squeue -h --jobs "$SLURM_JOB_ID" -o %N)" | head -n1); '
+                '[ -n "$SKY_HEAD_NODE" ] && srun') in keeper_line
+        assert 'SLURMD_NODENAME' not in keeper_line
 
     @patch('sky.provision.slurm.instance._wait_for_job_nodes')
     @patch('sky.provision.slurm.instance.slurm_utils.get_proctrack_type')

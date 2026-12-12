@@ -1822,10 +1822,18 @@ exit 1
                    f'HOME={sky_cluster_home_dir} bash {keeper_start_file}; '
                    f'fi; '
                    f'sleep 5; done')
+    if num_nodes == 1:
+        # The batch script runs on the job's only node. Some sites replace
+        # `scontrol` on compute nodes with a stub that prints a notice, so a
+        # single-node job does not depend on it.
+        head_node_lookup = 'SKY_HEAD_NODE=$SLURMD_NODENAME; '
+    else:
+        head_node_lookup = ('SKY_HEAD_NODE=$(scontrol show hostnames '
+                            '"$(squeue -h --jobs "$SLURM_JOB_ID" -o %N)" '
+                            '| head -n1); ')
     skylet_keeper_block = (
         f'( while true; do '
-        f'SKY_HEAD_NODE=$(scontrol show hostnames '
-        f'"$(squeue -h --jobs "$SLURM_JOB_ID" -o %N)" | head -n1); '
+        f'{head_node_lookup}'
         f'[ -n "$SKY_HEAD_NODE" ] && '
         f'srun --overlap --jobid=$SLURM_JOB_ID --nodes=1 --ntasks=1 '
         f'--job-name={_SKYLET_KEEPER_STEP_NAME} '
