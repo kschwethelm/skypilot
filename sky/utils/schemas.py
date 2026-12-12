@@ -2442,6 +2442,12 @@ def get_config_schema():
                         'pattern': '^all$'
                     }]
                 },
+                'allowed_partitions': {
+                    'type': 'array',
+                    'items': {
+                        'type': 'string',
+                    },
+                },
                 'provision_timeout': {
                     'type': 'integer',
                 },
@@ -2547,6 +2553,12 @@ def get_config_schema():
                             'gpu_partition_map': _GPU_PARTITION_MAP_SCHEMA,
                             'cpu_partition': {
                                 'type': 'string',
+                            },
+                            'allowed_partitions': {
+                                'type': 'array',
+                                'items': {
+                                    'type': 'string',
+                                },
                             },
                             'container_mounts': _CONTAINER_MOUNTS_SCHEMA,
                             'partition_configs': {

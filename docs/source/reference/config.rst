@@ -171,6 +171,9 @@ Below is the configuration syntax and some example values. See detailed explanat
     :ref:`gpu_partition_map <config-yaml-slurm-gpu-partition-map>`:
       H100: h100-partition
     :ref:`cpu_partition <config-yaml-slurm-cpu-partition>`: cpu-batch
+    :ref:`allowed_partitions <config-yaml-slurm-allowed-partitions>`:
+      - gpu-h100
+      - cpu-batch
     :ref:`container_mounts <config-yaml-slurm-container-mounts>`:
       /datasets: /shared/datasets
     :ref:`quota <config-yaml-slurm-quota>`:
@@ -2965,6 +2968,37 @@ Example:
 :ref:`cluster_configs <config-yaml-slurm-cluster-configs>`, or per-task
 using the ``config:`` block in a task YAML. Per-cluster values override
 global values.
+
+.. _config-yaml-slurm-allowed-partitions:
+
+``slurm.allowed_partitions``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Partitions SkyPilot may use (optional).
+
+SkyPilot lists and schedules on these partitions only.
+Other partitions are hidden from ``sky gpus list`` and the dashboard, and a
+task that names one of them in ``--infra`` finds no resources.
+Tasks that name no partition are placed on an allowed partition, even when
+the cluster's default partition is not allowed.
+Include the partitions named in ``gpu_partition_map`` and ``cpu_partition``.
+
+Default: not set (all partitions are allowed).
+
+Example:
+
+.. code-block:: yaml
+
+  slurm:
+    cluster_configs:
+      mycluster1:
+        allowed_partitions: [gpu-h100, cpu-batch]
+
+``allowed_partitions`` can also be set globally under ``slurm``. Per-cluster
+values override global values.
+
+When ``gpu_partition_map`` maps exactly one GPU name to a partition, GPUs
+without a GRES type in that partition are listed under that name.
 
 .. _config-yaml-slurm-container-mounts:
 

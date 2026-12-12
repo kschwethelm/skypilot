@@ -961,3 +961,138 @@ def test_srun_sshd_command_does_not_propagate_login_limits(is_container_image):
         utils.srun_sshd_command('123', 'node1', 'alice', 'cluster',
                                 is_container_image))
     assert argv[:2] == ['srun', '--propagate=NONE']
+
+
+def _partition(name: str, is_default: bool = False):
+    return slurm_adaptor.SlurmPartition(name=name,
+                                        is_default=is_default,
+                                        maxtime=None,
+                                        default_time=None)
+
+
+class TestAllowedPartitions:
+    """Test the allowed_partitions config."""
+
+    def _allow(self, monkeypatch, allowed):
+        monkeypatch.setattr(utils, 'get_allowed_partitions',
+                            lambda cluster: allowed)
+
+    def test_get_allowed_partitions_reads_cluster_config(self, monkeypatch):
+        get_effective = mock.Mock(return_value=['gpu', 'cpu'])
+        monkeypatch.setattr(utils.skypilot_config,
+                            'get_effective_region_config', get_effective)
+
+        assert utils.get_allowed_partitions('cluster-a') == ['gpu', 'cpu']
+        get_effective.assert_called_once_with(cloud='slurm',
+                                              keys=('allowed_partitions',),
+                                              region='cluster-a',
+                                              default_value=None)
+
+    @pytest.mark.parametrize('allowed,partition,expected', [
+        (None, 'anything', True),
+        (['gpu'], 'gpu', True),
+        (['gpu'], 'gpu*', True),
+        (['gpu'], 'cpu', False),
+        ([], 'gpu', False),
+    ])
+    def test_is_partition_allowed(self, monkeypatch, allowed, partition,
+                                  expected):
+        self._allow(monkeypatch, allowed)
+        assert utils.is_partition_allowed('cluster-a', partition) == expected
+
+    def test_get_partitions_drops_disallowed(self, monkeypatch):
+        self._allow(monkeypatch, ['gpu', 'cpu'])
+        monkeypatch.setattr(
+            utils, 'get_partition_infos', lambda cluster_name: {
+                'debug': _partition('debug', is_default=True),
+                'gpu': _partition('gpu'),
+                'cpu': _partition('cpu'),
+                'other': _partition('other'),
+            })
+
+        assert utils.get_partitions('cluster-a') == ['cpu', 'gpu']
+
+    def test_default_partition_hidden_when_disallowed(self, monkeypatch):
+        self._allow(monkeypatch, ['gpu'])
+        monkeypatch.setattr(utils, 'get_submit_user', lambda cluster: None)
+        monkeypatch.setattr(utils, '_get_cluster_default_partition',
+                            lambda cluster_name, slurm_user: 'debug')
+
+        assert utils.get_cluster_default_partition('cluster-a') is None
+
+    def test_nodes_info_drops_disallowed_rows(self, monkeypatch):
+        self._allow(monkeypatch, ['gpu'])
+        monkeypatch.setattr(utils, 'get_submit_user', lambda cluster: None)
+        rows = [
+            slurm_adaptor.NodeInfo('n1', 'idle', 'gpu:a100:8', 64, 512.0,
+                                   'gpu'),
+            slurm_adaptor.NodeInfo('n1', 'idle', 'gpu:a100:8', 64, 512.0,
+                                   'debug*'),
+            slurm_adaptor.NodeInfo('n2', 'idle', 'gpu:v100:4', 64, 512.0,
+                                   'old'),
+        ]
+        monkeypatch.setattr(utils, '_get_slurm_nodes_info',
+                            lambda cluster, slurm_user: rows)
+
+        result = utils.get_slurm_nodes_info('cluster-a')
+
+        assert [(row.node, row.partition) for row in result] == [('n1', 'gpu')]
+
+    def test_inventory_lists_allowed_partitions_only(self, monkeypatch):
+        self._allow(monkeypatch, ['gpu'])
+        fake_client = _FakeSlurmClient(node_infos=[
+            slurm_adaptor.NodeInfo('n1', 'idle', 'gpu:a100:8', 64, 512.0,
+                                   'gpu'),
+            slurm_adaptor.NodeInfo('n1', 'idle', 'gpu:a100:8', 64, 512.0,
+                                   'debug*'),
+            slurm_adaptor.NodeInfo('n2', 'idle', 'gpu:v100:4', 64, 512.0,
+                                   'old'),
+        ])
+        _patch_slurm_client(monkeypatch, fake_client)
+
+        result = utils._get_slurm_node_info_list('cluster-a')
+
+        assert [(entry['node_name'], entry['partition']) for entry in result
+               ] == [('n1', 'gpu')]
+
+    @pytest.mark.parametrize(
+        'partition,expected',
+        [
+            ('h100-part', 'H100'),
+            ('a100-part', 'A100'),
+            # Two GPU names map to this partition, so the GPU stays unnamed.
+            ('shared', 'GPU'),
+            ('unmapped', 'GPU'),
+        ])
+    def test_inventory_names_untyped_gpus_from_partition_map(
+            self, monkeypatch, partition, expected):
+        self._allow(monkeypatch, None)
+        monkeypatch.setattr(
+            utils, '_gpu_names_by_partition', lambda cluster: {
+                'h100-part': ['H100'],
+                'a100-part': ['A100'],
+                'shared': ['A100', 'H100'],
+            })
+        fake_client = _FakeSlurmClient(node_infos=[
+            slurm_adaptor.NodeInfo('n1', 'idle', 'gpu:4', 64, 512.0, partition),
+        ])
+        _patch_slurm_client(monkeypatch, fake_client)
+
+        result = utils._get_slurm_node_info_list('cluster-a')
+
+        assert result[0]['gpu_type'] == expected
+        assert '_untyped_gpus' not in result[0]
+
+    def test_gpu_names_by_partition_inverts_map(self, monkeypatch):
+        monkeypatch.setattr(
+            utils.skypilot_config, 'get_effective_region_config',
+            mock.Mock(return_value={
+                'H100': ['h100-a', 'h100-b'],
+                'A100': 'a100-a',
+            }))
+
+        assert utils._gpu_names_by_partition('cluster-a') == {
+            'h100-a': ['H100'],
+            'h100-b': ['H100'],
+            'a100-a': ['A100'],
+        }

@@ -784,7 +784,12 @@ class TestCheckInstanceFitsWithGpuPartitionMap:
         mock_slurm_client_instance.info_nodes.return_value = nodes
         mock_slurm_client.return_value = mock_slurm_client_instance
 
-        mock_get_effective.return_value = gpu_partition_map
+        def get_effective(**kwargs):
+            if kwargs.get('keys') == ('gpu_partition_map',):
+                return gpu_partition_map
+            return kwargs.get('default_value')
+
+        mock_get_effective.side_effect = get_effective
 
         fits, reason = slurm_utils.check_instance_fits(
             cluster='test-cluster',

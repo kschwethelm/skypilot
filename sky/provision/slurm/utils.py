@@ -225,8 +225,15 @@ def get_identities_only(ssh_config_dict: Dict[str, Any]) -> bool:
 
 
 def get_slurm_nodes_info(cluster: str) -> List[slurm.NodeInfo]:
-    """Get the nodes visible to the current Slurm user."""
-    return _get_slurm_nodes_info(cluster, get_submit_user(cluster))
+    """Get the nodes visible to the current Slurm user.
+
+    Only rows of partitions allowed by allowed_partitions are returned.
+    """
+    return [
+        node_info for node_info in _get_slurm_nodes_info(
+            cluster, get_submit_user(cluster))
+        if is_partition_allowed(cluster, node_info.partition)
+    ]
 
 
 @annotations.lru_cache(scope='request')
@@ -596,10 +603,14 @@ def get_cluster_default_partition(cluster_name: str) -> Optional[str]:
 
     Queries the Slurm cluster for the partition marked with an asterisk (*)
     in sinfo output, as visible to the current Slurm user. If no default
-    partition is marked, returns None.
+    partition is marked, or allowed_partitions excludes it, returns None.
     """
-    return _get_cluster_default_partition(cluster_name,
-                                          get_submit_user(cluster_name))
+    default_partition = _get_cluster_default_partition(
+        cluster_name, get_submit_user(cluster_name))
+    if (default_partition is not None and
+            not is_partition_allowed(cluster_name, default_partition)):
+        return None
+    return default_partition
 
 
 @annotations.lru_cache(scope='request')
@@ -996,6 +1007,50 @@ def lookup_cpu_partition(cluster: str) -> Optional[str]:
                                                        default_value=None)
 
 
+def get_allowed_partitions(cluster: str) -> Optional[List[str]]:
+    """Look up the allowed_partitions for a Slurm cluster.
+
+    Reads allowed_partitions from global and per-cluster config (with
+    per-cluster values overriding global ones).
+
+    Returns the partition names, or None if not configured, in which case
+    every partition is allowed.
+    """
+    return skypilot_config.get_effective_region_config(
+        cloud='slurm',
+        keys=('allowed_partitions',),
+        region=cluster,
+        default_value=None)
+
+
+def is_partition_allowed(cluster: str, partition: str) -> bool:
+    """Whether a partition passes the cluster's allowed_partitions.
+
+    sinfo marks the default partition with a trailing '*', which is ignored.
+    """
+    allowed = get_allowed_partitions(cluster)
+    if allowed is None:
+        return True
+    return partition.rstrip('*') in allowed
+
+
+def _gpu_names_by_partition(cluster: str) -> Dict[str, List[str]]:
+    """Inverts gpu_partition_map: partition name to the GPU names mapped to
+    it."""
+    gpu_partition_map = skypilot_config.get_effective_region_config(
+        cloud='slurm',
+        keys=('gpu_partition_map',),
+        region=cluster,
+        merge_dicts=True)
+    names: Dict[str, List[str]] = {}
+    for gpu_name, partitions in (gpu_partition_map or {}).items():
+        if isinstance(partitions, str):
+            partitions = [partitions]
+        for partition in partitions:
+            names.setdefault(partition, []).append(gpu_name)
+    return names
+
+
 def resolve_gres_gpu_type(
     cluster: str,
     requested_gpu_type: str,
@@ -1239,8 +1294,15 @@ def _build_slurm_node_info_list(
     """Build node inventory from cluster-wide Slurm query results.
 
     Returns one entry per node, or one entry per GPU type for a node with
-    several GPU types.
+    several GPU types. Nodes are listed only with the partitions that
+    allowed_partitions allows; a node in none of them is left out. GPUs
+    without a GRES type are named after their partitions' gpu_partition_map
+    entry when exactly one GPU name maps to them.
     """
+    node_infos = [
+        node_info for node_info in node_infos
+        if is_partition_allowed(slurm_cluster_name, node_info.partition)
+    ]
 
     if not node_infos:
         logger.warning(
@@ -1360,6 +1422,7 @@ def _build_slurm_node_info_list(
                 'partitions': node_partitions,
                 'node_state': state,
                 'gpu_type': _display_gpu_type(row_gpu_type, row_total),
+                '_untyped_gpus': row_gpu_type is None and row_total > 0,
                 'total_gpus': row_total,
                 'free_gpus': row_free,
                 'vcpu_count': node_info.cpus,
@@ -1375,11 +1438,20 @@ def _build_slurm_node_info_list(
             } for row_gpu_type, row_total, row_free in gpu_rows
         ]
 
+    gpu_names_by_partition = _gpu_names_by_partition(slurm_cluster_name)
     result = []
     for node_entries in slurm_nodes_info.values():
         for entry in node_entries:
             partitions = entry.pop('partitions')
             entry['partition'] = ','.join(str(p) for p in partitions)
+            if entry.pop('_untyped_gpus'):
+                mapped_names = {
+                    gpu_name for p in partitions
+                    for gpu_name in gpu_names_by_partition.get(
+                        str(p).rstrip('*'), [])
+                }
+                if len(mapped_names) == 1:
+                    entry['gpu_type'] = mapped_names.pop()
             result.append(entry)
     return result
 
@@ -1405,9 +1477,11 @@ def get_slurm_cluster_inventory(
                                         jobs_gres_by_node)
     default_partition = None
     if snapshot.partitions is not None:
-        default_partition = next((partition.name
-                                  for partition in snapshot.partitions
-                                  if partition.is_default), None)
+        default_partition = next(
+            (partition.name
+             for partition in snapshot.partitions
+             if partition.is_default and
+             is_partition_allowed(slurm_cluster_name, partition.name)), None)
     return SlurmClusterInventory(nodes=nodes,
                                  jobs=snapshot.jobs or {},
                                  default_partition=default_partition)
@@ -1510,14 +1584,16 @@ def get_partitions(cluster_name: str) -> List[str]:
         cluster_name: Name of the Slurm cluster.
 
     Returns:
-        List of unique partition names available in the cluster.
-        The default partition appears first,
+        List of unique partition names available in the cluster and allowed
+        by allowed_partitions. The default partition appears first,
         and the rest are sorted alphabetically.
     """
     partitions_info = get_partition_infos(cluster_name)
     default_partitions = []
     other_partitions = []
     for partition in partitions_info.values():
+        if not is_partition_allowed(cluster_name, partition.name):
+            continue
         if partition.is_default:
             default_partitions.append(partition.name)
         else:
