@@ -382,6 +382,34 @@ class TestGetGpuTypeAndCount:
     def test_get_gpu_type_and_count(self, gres_str, expected):
         assert utils.get_gpu_type_and_count(gres_str) == expected
 
+    def test_returns_first_entry_only(self):
+        gres = 'gpu:rtx_6000:1(S:0),gpu:h100:2(S:0-1)'
+        assert utils.get_gpu_type_and_count(gres) == ('rtx_6000', 1)
+
+
+class TestGetGpuTypesAndCounts:
+    """Test get_gpu_types_and_counts() GRES parsing."""
+
+    @pytest.mark.parametrize(
+        'gres_str,expected',
+        [
+            ('gpu:8', [(None, 8)]),
+            ('gpu:H100:8(S:0-1)', [('H100', 8)]),
+            # Several GPU types on one node.
+            ('gpu:rtx_6000:1(S:0),gpu:h100:2(S:0-1)', [('rtx_6000', 1),
+                                                       ('h100', 2)]),
+            # gpumem entries are not GPUs.
+            ('gpu:rtx_6000:1(S:0),gpu:h100:2(S:0-1),'
+             'gpumem:rtx_6000:no_consume:49140M,'
+             'gpumem:h100:no_consume:163118M', [('rtx_6000', 1), ('h100', 2)]),
+            ('gres/gpu:h100=2,gres/gpu:a100=4', [('h100', 2), ('a100', 4)]),
+            ('N/A', []),
+            ('(null)', []),
+            ('', []),
+        ])
+    def test_get_gpu_types_and_counts(self, gres_str, expected):
+        assert utils.get_gpu_types_and_counts(gres_str) == expected
+
 
 class TestGetGpuCountFromTres:
     """Test get_gpu_count_from_tres() TRES parsing."""

@@ -111,6 +111,9 @@ def resolve_sky_base_dir(cluster: str, client: 'slurm.SlurmClient') -> str:
 def get_gpu_type_and_count(gres_str: str) -> Tuple[Optional[str], int]:
     """Parses GPU type and count from a GRES string.
 
+    Only the first GPU entry is returned. Use get_gpu_types_and_counts() for
+    node GRES, which can list several GPU types.
+
     Returns:
         A tuple of (GPU type, GPU count). If no GPU is found, returns (None, 0).
     """
@@ -118,6 +121,20 @@ def get_gpu_type_and_count(gres_str: str) -> Tuple[Optional[str], int]:
     if not match:
         return None, 0
     return match.group('type'), int(match.group('count'))
+
+
+def get_gpu_types_and_counts(gres_str: str) -> List[Tuple[Optional[str], int]]:
+    """Parses every GPU entry from a GRES string.
+
+    A node can carry several GPU types, e.g.
+    'gpu:rtx_6000:1(S:0),gpu:h100:2(S:0-1)'.
+
+    Returns:
+        A list of (GPU type, GPU count) tuples in the order they appear. The
+        list is empty if no GPU is found.
+    """
+    return [(match.group('type'), int(match.group('count')))
+            for match in _GRES_GPU_PATTERN.finditer(gres_str)]
 
 
 def get_gpu_count_from_tres(tres_str: str) -> int:
@@ -758,14 +775,15 @@ def check_instance_fits(
             # Count-only check: assume GRES does not have a GPU type.
             gpu_nodes = []
             for node_info in nodes:
-                node_acc_type, node_acc_count = get_gpu_type_and_count(
-                    node_info.gres)
-                if node_acc_type is not None:
+                node_gpus = get_gpu_types_and_counts(node_info.gres)
+                if any(node_acc_type is not None
+                       for node_acc_type, _ in node_gpus):
                     logger.warning(f'gpu_partition_map is configured for '
                                    f'{acc_type!r}, but node {node_info.node!r} '
                                    f'has typed GRES {node_info.gres!r}. '
                                    f'gpu_partition_map may not be needed for '
                                    f'this cluster.')
+                node_acc_count = sum(count for _, count in node_gpus)
                 if node_acc_count >= acc_count:
                     gpu_nodes.append(node_info)
             candidate_nodes = gpu_nodes
@@ -787,10 +805,10 @@ def check_instance_fits(
             # GPUs.
             gpu_nodes = []
             for node_info in nodes:
-                node_acc_type, node_acc_count = get_gpu_type_and_count(
-                    node_info.gres)
-                if (node_acc_type == resolved_type and
-                        node_acc_count >= acc_count):
+                if any(node_acc_type == resolved_type and
+                       node_acc_count >= acc_count
+                       for node_acc_type, node_acc_count in
+                       get_gpu_types_and_counts(node_info.gres)):
                     gpu_nodes.append(node_info)
 
             candidate_nodes = gpu_nodes
@@ -1034,14 +1052,17 @@ def resolve_gres_gpu_type(
             if node_part != partition:
                 continue
 
-        node_acc_type, node_acc_count = get_gpu_type_and_count(node_info.gres)
-        if node_acc_type is None:
-            continue
-        all_gpu_types[node_acc_type] = all_gpu_types.get(node_acc_type, 0) + 1
-        if node_acc_count < requested_count:
-            continue
-        if _accelerator_name_matches_slurm(requested_gpu_type, node_acc_type):
-            candidates[node_acc_type] = candidates.get(node_acc_type, 0) + 1
+        for node_acc_type, node_acc_count in get_gpu_types_and_counts(
+                node_info.gres):
+            if node_acc_type is None:
+                continue
+            all_gpu_types[node_acc_type] = (
+                all_gpu_types.get(node_acc_type, 0) + 1)
+            if node_acc_count < requested_count:
+                continue
+            if _accelerator_name_matches_slurm(requested_gpu_type,
+                                               node_acc_type):
+                candidates[node_acc_type] = candidates.get(node_acc_type, 0) + 1
 
     if not candidates:
         partition_msg = f' in partition {partition!r}' if partition else ''

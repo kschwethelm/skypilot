@@ -882,12 +882,12 @@ def _gpu_capacity_from_slurm_nodes(
         if node.node in seen:
             continue
         seen.add(node.node)
-        gpu_type, count = slurm_utils.get_gpu_type_and_count(node.gres)
-        if count <= 0:
-            continue
-        # GRES without a type (``gpu:8``) still counts; label it plainly.
-        acc_type = gpu_type or 'gpu'
-        counts[acc_type] = counts.get(acc_type, 0) + count
+        for gpu_type, count in slurm_utils.get_gpu_types_and_counts(node.gres):
+            if count <= 0:
+                continue
+            # GRES without a type (``gpu:8``) still counts; label it plainly.
+            acc_type = gpu_type or 'gpu'
+            counts[acc_type] = counts.get(acc_type, 0) + count
     return counts
 
 

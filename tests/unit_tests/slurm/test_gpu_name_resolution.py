@@ -95,6 +95,12 @@ class TestAcceleratorNameMatchesSlurm:
         assert not _accelerator_name_matches_slurm(requested, slurm_gres)
 
 
+# GRES of a node with one RTX 6000 and two H100s, as sinfo reports it.
+_MIXED_GRES = ('gpu:rtx_6000:1(S:0),gpu:h100:2(S:0-1),'
+               'gpumem:rtx_6000:no_consume:49140M,'
+               'gpumem:h100:no_consume:163118M')
+
+
 def _node(name: str,
           gres: str,
           partition: str = 'gpu',
@@ -150,6 +156,9 @@ class TestResolveGresGpuType:
             # RTX GRES: A6000 subsequence-matches rtx-a6000
             ([_node('n1', 'gpu:nvidia_rtx_a6000:4')
              ], 'A6000', 2, None, 'nvidia_rtx_a6000'),
+            # Node with several GPU types: the second type is found
+            ([_node('n1', _MIXED_GRES)], 'H100', 2, None, 'h100'),
+            ([_node('n1', _MIXED_GRES)], 'RTX_6000', 1, None, 'rtx_6000'),
         ])
     def test_resolves(self, mock_nodes, mock_part, nodes, requested, count,
                       partition, expected):
@@ -177,6 +186,8 @@ class TestResolveGresGpuType:
             # No GPU nodes at all
             ([_node('n1', '(null)', cpus=128, memory_gb=1024)
              ], 'H100', 1, None, 'No GPU nodes found'),
+            # Counts are per GPU type, not summed across types
+            ([_node('n1', _MIXED_GRES)], 'H100', 3, None, None),
         ])
     def test_raises(self, mock_nodes, mock_part, nodes, requested, count,
                     partition, match):
@@ -230,6 +241,8 @@ class TestCheckInstanceFitsCanonical:  # pylint: disable=unused-argument
          ], '4CPU--16GB--GH200:1'),
         ([_node('n1', 'gpu:nvidia_a100-sxm4-80gb:8', cpus=64, memory_gb=512)
          ], '4CPU--16GB--A100-80GB:4'),
+        ([_node('n1', _MIXED_GRES)], '4CPU--16GB--H100:2'),
+        ([_node('n1', _MIXED_GRES)], '4CPU--16GB--RTX_6000:1'),
     ])
     def test_fits(self, mock_nodes, mock_part, nodes, instance_type):
         mock_nodes.return_value = nodes
@@ -246,6 +259,23 @@ class TestCheckInstanceFitsCanonical:  # pylint: disable=unused-argument
                                       '4CPU--16GB--L4:1',
                                       partition='gpu')
         assert not fits
+
+    def test_mixed_node_counts_per_type(self, mock_nodes, mock_part):
+        mock_nodes.return_value = [_node('n1', _MIXED_GRES)]
+        fits, _ = check_instance_fits('cluster1',
+                                      '4CPU--16GB--H100:3',
+                                      partition='gpu')
+        assert not fits
+
+    @mock.patch('sky.provision.slurm.utils.lookup_gpu_partition_map',
+                return_value=['gpu'])
+    def test_mapped_partition_sums_untyped_counts(self, mock_map, mock_nodes,
+                                                  mock_part):
+        mock_nodes.return_value = [_node('n1', 'gpu:4,gpu:4')]
+        fits, reason = check_instance_fits('cluster1',
+                                           '4CPU--16GB--H100:8',
+                                           partition='gpu')
+        assert fits, f'Expected fit but got: {reason}'
 
     def test_error_lists_available_types(self, mock_nodes, mock_part):
         mock_nodes.return_value = [
