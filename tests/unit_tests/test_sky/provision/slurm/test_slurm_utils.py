@@ -356,45 +356,24 @@ class TestSlurmClusterNames:
         get_node_info_list.assert_not_called()
 
 
-class TestGetGpuTypeAndCount:
-    """Test get_gpu_type_and_count() GRES parsing."""
-
-    @pytest.mark.parametrize(
-        'gres_str,expected',
-        [
-            # Colon-style GRES from sinfo %G / squeue %b.
-            ('gpu:8', (None, 8)),
-            ('gpu:H100:8', ('H100', 8)),
-            ('gpu:nvidia_h100_80gb_hbm3:8(S:0-1)',
-             ('nvidia_h100_80gb_hbm3', 8)),
-            # TRES/equals-style GRES that some Slurm versions return for
-            # squeue %b. See #10283.
-            ('gres/gpu=1', (None, 1)),
-            ('gres/gpu:8', (None, 8)),
-            ('gres/gpu:h100=2', ('h100', 2)),
-            ('gres/gpu:h100:4', ('h100', 4)),
-            # No GPU allocation.
-            ('N/A', (None, 0)),
-            ('(null)', (None, 0)),
-            ('', (None, 0)),
-            ('cpu=8,mem=32G', (None, 0)),
-        ])
-    def test_get_gpu_type_and_count(self, gres_str, expected):
-        assert utils.get_gpu_type_and_count(gres_str) == expected
-
-    def test_returns_first_entry_only(self):
-        gres = 'gpu:rtx_6000:1(S:0),gpu:h100:2(S:0-1)'
-        assert utils.get_gpu_type_and_count(gres) == ('rtx_6000', 1)
-
-
 class TestGetGpuTypesAndCounts:
     """Test get_gpu_types_and_counts() GRES parsing."""
 
     @pytest.mark.parametrize(
         'gres_str,expected',
         [
+            # Colon-style GRES from sinfo %G / squeue %b.
             ('gpu:8', [(None, 8)]),
-            ('gpu:H100:8(S:0-1)', [('H100', 8)]),
+            ('gpu:H100:8', [('H100', 8)]),
+            ('gpu:nvidia_h100_80gb_hbm3:8(S:0-1)', [('nvidia_h100_80gb_hbm3', 8)
+                                                   ]),
+            # TRES/equals-style GRES that some Slurm versions return for
+            # squeue %b. See #10283.
+            ('gres/gpu=1', [(None, 1)]),
+            ('gres/gpu:8', [(None, 8)]),
+            ('gres/gpu:h100=2', [('h100', 2)]),
+            ('gres/gpu:h100:4', [('h100', 4)]),
+            ('cpu=8,mem=32G', []),
             # Several GPU types on one node.
             ('gpu:rtx_6000:1(S:0),gpu:h100:2(S:0-1)', [('rtx_6000', 1),
                                                        ('h100', 2)]),
@@ -403,6 +382,8 @@ class TestGetGpuTypesAndCounts:
              'gpumem:rtx_6000:no_consume:49140M,'
              'gpumem:h100:no_consume:163118M', [('rtx_6000', 1), ('h100', 2)]),
             ('gres/gpu:h100=2,gres/gpu:a100=4', [('h100', 2), ('a100', 4)]),
+            # Entries of the same type are merged.
+            ('gpu:a100:2(S:0),gpu:a100:2(S:1)', [('a100', 4)]),
             ('N/A', []),
             ('(null)', []),
             ('', []),
@@ -465,18 +446,22 @@ class _FakeSlurmClient:
         return self._jobs_gres
 
 
+def _patch_slurm_client(monkeypatch, fake_client):
+    ssh_config = mock.Mock()
+    ssh_config.lookup.return_value = {
+        'hostname': 'host',
+        'user': 'user',
+    }
+    monkeypatch.setattr(utils, 'get_slurm_ssh_config', lambda: ssh_config)
+    monkeypatch.setattr(utils.slurm, 'SlurmClient',
+                        lambda *args, **kwargs: fake_client)
+
+
 class TestGetSlurmNodeInfoList:
     """Test _get_slurm_node_info_list() GPU accounting."""
 
     def _patch(self, monkeypatch, fake_client):
-        ssh_config = mock.Mock()
-        ssh_config.lookup.return_value = {
-            'hostname': 'host',
-            'user': 'user',
-        }
-        monkeypatch.setattr(utils, 'get_slurm_ssh_config', lambda: ssh_config)
-        monkeypatch.setattr(utils.slurm, 'SlurmClient',
-                            lambda *args, **kwargs: fake_client)
+        _patch_slurm_client(monkeypatch, fake_client)
 
     def _make_sinfo_node(self, state) -> slurm_adaptor.NodeInfo:
         return slurm_adaptor.NodeInfo(node='node1',
@@ -628,6 +613,121 @@ class TestGetSlurmNodeInfoList:
         assert len(result) == 1
         assert result[0]['free_gpus'] == 4
         assert fake_client.jobs_gres_calls == 0
+
+    def test_fallback_counts_untyped_total_once(self, monkeypatch):
+        """A job GRES listing both the total and typed entries counts once."""
+        fake_client = _FakeSlurmClient(
+            node_infos=[self._make_sinfo_node('mix')],
+            details_error=RuntimeError('scontrol failed'),
+            jobs_gres={'node1': ['gres/gpu=2,gres/gpu:h100=2']})
+        self._patch(monkeypatch, fake_client)
+
+        result = utils._get_slurm_node_info_list('cluster-a')
+
+        assert len(result) == 1
+        assert result[0]['free_gpus'] == 6
+
+
+# GRES of a node with one RTX 6000 and two H100s, as sinfo reports it.
+_MIXED_GRES = ('gpu:rtx_6000:1(S:0),gpu:h100:2(S:0-1),'
+               'gpumem:rtx_6000:no_consume:49140M,'
+               'gpumem:h100:no_consume:163118M')
+_MIXED_DETAILS = {
+    'mixed': {
+        'CfgTRES': 'cpu=128,mem=748G,gres/gpu=3',
+        'AllocTRES': '',
+    },
+}
+
+
+class TestGetSlurmNodeInfoListMixedGpuTypes:
+    """Test _get_slurm_node_info_list() on a node with several GPU types."""
+
+    def _patch(self, monkeypatch, fake_client):
+        _patch_slurm_client(monkeypatch, fake_client)
+
+    def _make_sinfo_node(self,
+                         state: str,
+                         partition: str = 'main') -> slurm_adaptor.NodeInfo:
+        return slurm_adaptor.NodeInfo(node='mixed',
+                                      state=state,
+                                      gres=_MIXED_GRES,
+                                      cpus=128,
+                                      memory_gb=748.0,
+                                      partition=partition)
+
+    def _gpus(self, result):
+        return {
+            entry['gpu_type']: (entry['total_gpus'], entry['free_gpus'])
+            for entry in result
+        }
+
+    def test_idle_node_has_one_entry_per_gpu_type(self, monkeypatch):
+        fake_client = _FakeSlurmClient(node_infos=[
+            self._make_sinfo_node('idle', 'main'),
+            self._make_sinfo_node('idle', 'other'),
+        ],
+                                       node_details=_MIXED_DETAILS)
+        self._patch(monkeypatch, fake_client)
+
+        result = utils._get_slurm_node_info_list('cluster-a')
+
+        assert self._gpus(result) == {'RTX_6000': (1, 1), 'H100': (2, 2)}
+        assert all(entry['node_name'] == 'mixed' for entry in result)
+        assert all(entry['partition'] == 'main,other' for entry in result)
+        assert fake_client.jobs_gres_calls == 0
+
+    def test_typed_job_allocation_reduces_its_type(self, monkeypatch):
+        details = {
+            'mixed': dict(_MIXED_DETAILS['mixed'],
+                          AllocTRES='cpu=8,mem=32G,gres/gpu=1'),
+        }
+        fake_client = _FakeSlurmClient(
+            node_infos=[self._make_sinfo_node('mix')],
+            node_details=details,
+            jobs_gres={'mixed': ['gres/gpu:h100=1']})
+        self._patch(monkeypatch, fake_client)
+
+        result = utils._get_slurm_node_info_list('cluster-a')
+
+        assert self._gpus(result) == {'RTX_6000': (1, 1), 'H100': (2, 1)}
+
+    def test_untyped_job_allocation_reduces_every_type(self, monkeypatch):
+        """An allocation without a type must not overstate any free count."""
+        details = {
+            'mixed': dict(_MIXED_DETAILS['mixed'],
+                          AllocTRES='cpu=8,mem=32G,gres/gpu=1'),
+        }
+        fake_client = _FakeSlurmClient(
+            node_infos=[self._make_sinfo_node('mix')],
+            node_details=details,
+            jobs_gres={'mixed': ['gres/gpu=1']})
+        self._patch(monkeypatch, fake_client)
+
+        result = utils._get_slurm_node_info_list('cluster-a')
+
+        assert self._gpus(result) == {'RTX_6000': (1, 0), 'H100': (2, 1)}
+
+    def test_fallback_counts_every_gpu_type_of_a_job(self, monkeypatch):
+        fake_client = _FakeSlurmClient(
+            node_infos=[self._make_sinfo_node('mix')],
+            details_error=RuntimeError('scontrol failed'),
+            jobs_gres={'mixed': ['gpu:rtx_6000:1,gpu:h100:1']})
+        self._patch(monkeypatch, fake_client)
+
+        result = utils._get_slurm_node_info_list('cluster-a')
+
+        assert self._gpus(result) == {'RTX_6000': (1, 0), 'H100': (2, 1)}
+
+    def test_down_node_has_no_free_gpus(self, monkeypatch):
+        fake_client = _FakeSlurmClient(
+            node_infos=[self._make_sinfo_node('down')],
+            node_details=_MIXED_DETAILS)
+        self._patch(monkeypatch, fake_client)
+
+        result = utils._get_slurm_node_info_list('cluster-a')
+
+        assert self._gpus(result) == {'RTX_6000': (1, 0), 'H100': (2, 0)}
 
 
 class TestGetSlurmNodeInfoListEnrichment:

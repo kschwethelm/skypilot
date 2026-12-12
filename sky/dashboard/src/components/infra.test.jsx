@@ -257,7 +257,11 @@ describe('slurmRequestableCounts', () => {
 });
 
 describe('countUpSlurmNodes', () => {
-  const n = (state) => ({ node_name: 'x', node_state: state });
+  let nextId = 0;
+  const n = (state, name = `node-${nextId++}`) => ({
+    node_name: name,
+    node_state: state,
+  });
 
   it('excludes powered-down (~) nodes from the up count', () => {
     const nodes = [n('alloc'), n('idle'), n('idle~'), n('idle~'), n('mix')];
@@ -269,6 +273,16 @@ describe('countUpSlurmNodes', () => {
       up: 2,
       poweredDown: 0,
     });
+  });
+
+  it('counts a node with several GPU types once', () => {
+    const nodes = [
+      { ...n('idle', 'mixed'), gpu_type: 'RTX_6000' },
+      { ...n('idle', 'mixed'), gpu_type: 'H100' },
+      { ...n('idle~', 'cold'), gpu_type: 'A100' },
+      { ...n('idle~', 'cold'), gpu_type: 'H100' },
+    ];
+    expect(countUpSlurmNodes(nodes)).toEqual({ up: 1, poweredDown: 1 });
   });
 
   it('tolerates missing/blank state and empty input', () => {

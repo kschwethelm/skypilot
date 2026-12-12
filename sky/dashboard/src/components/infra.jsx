@@ -361,15 +361,27 @@ const aggregateSlurmPartitions = (nodes) => {
 // such nodes and powers them up on demand). Count only "up" nodes so the infra
 // total reflects the nodes that exist right now, and report the powered-down
 // tally for a tooltip.
+// A node with several GPU types has one row per type, so rows that share a
+// node name are counted once.
 export function countUpSlurmNodes(nodes) {
+  let total = 0;
   let poweredDown = 0;
+  const seen = new Set();
   for (const node of nodes || []) {
+    const name = node?.node_name;
+    if (name) {
+      if (seen.has(name)) {
+        continue;
+      }
+      seen.add(name);
+    }
+    total += 1;
     const state = node?.node_state;
     if (typeof state === 'string' && state.includes('~')) {
       poweredDown += 1;
     }
   }
-  return { up: (nodes?.length || 0) - poweredDown, poweredDown };
+  return { up: total - poweredDown, poweredDown };
 }
 
 // Info icon whose tooltip explains the power-saved nodes folded out of a
