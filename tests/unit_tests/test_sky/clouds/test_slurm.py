@@ -2709,7 +2709,7 @@ srun() {{
         script = self._run_and_capture_script('test-keeper', config)
 
         keeper_idx = script.index('( while true; do SKY_HEAD_NODE=')
-        anchor_idx = script.rindex('sleep infinity\n')
+        anchor_idx = script.rindex('sleep infinity & wait $!\n')
         # The keeper is backgrounded before the allocation-lifetime anchor.
         assert keeper_idx < anchor_idx
         keeper_line = script[keeper_idx:script.index('\n', keeper_idx)]
@@ -2732,6 +2732,34 @@ srun() {{
                 in keeper_line)
         # Non-container keeper must not attach to a pyxis container.
         assert '--container-name' not in keeper_line
+
+    @patch('sky.provision.slurm.instance._wait_for_job_nodes')
+    @patch('sky.provision.slurm.instance.slurm_utils.get_proctrack_type')
+    @patch('sky.provision.slurm.instance.slurm_utils.get_partition_info')
+    @patch('sky.provision.slurm.instance.slurm.SlurmClient')
+    @patch('sky.provision.slurm.instance.command_runner.'
+           'SlurmLoginNodeCommandRunner')
+    def test_cleanup_runs_at_time_limit(self, mock_ssh_runner,
+                                        mock_slurm_client,
+                                        mock_get_partition_info,
+                                        mock_get_proctrack_type,
+                                        mock_wait_for_job_nodes):
+        """The TERM trap can run and clean up when the time limit hits."""
+        self._setup_mocks(mock_ssh_runner, mock_slurm_client,
+                          mock_get_partition_info, 'cpus')
+        mock_get_proctrack_type.return_value = 'cgroup'
+
+        config = self._make_non_container_config(cpus=2)
+        script = self._run_and_capture_script('test-timeout', config)
+
+        # A foreground `sleep` would defer the trap until SIGKILL.
+        assert script.endswith('sleep infinity & wait $!\n')
+        runtime_dir = '/tmp/test-timeout'
+        srun_rm = f'srun --overlap --nodes=1 rm -rf {runtime_dir} '
+        local_rm = f'\n    rm -rf {runtime_dir} '
+        # srun cannot start steps after the time limit, so the head node's
+        # runtime dir is also removed directly.
+        assert script.index(srun_rm) < script.index(local_rm)
 
     @patch('sky.provision.slurm.instance._wait_for_job_nodes')
     @patch('sky.provision.slurm.instance.slurm_utils.get_proctrack_type')

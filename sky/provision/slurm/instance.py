@@ -1896,6 +1896,9 @@ cleanup() {{
     # that this srun will run on the same subset of nodes as the srun
     # that created the sky directories.
     srun --overlap --nodes={num_nodes} rm -rf {skypilot_runtime_dir} {exit_code_path}
+    # Once the job hits its time limit, srun can no longer start steps. The
+    # batch script runs on the head node, so remove its copy directly.
+    rm -rf {skypilot_runtime_dir} {exit_code_path}
     # A stop publishes the snapshot manifest before cancellation. Keep the
     # logs referenced by the jobs database that start will restore.
     if [ -f {shlex.quote(snapshot_manifest_path)} ]; then
@@ -1935,7 +1938,10 @@ touch {sky_cluster_home_dir}/.hushlogin
 {f'touch {ready_signal}' if container_image is None else ''}
 # Host-side keeper step that starts skylet and restarts it if it dies.
 {skylet_keeper_block}
-{'sleep infinity' if container_image is None else 'wait -n "${CONTAINER_PIDS[@]}"'}
+# Wait in the background so the TERM trap runs as soon as the signal arrives.
+# At the time limit Slurm signals only this shell, and bash defers traps
+# until a foreground child exits.
+{'sleep infinity & wait $!' if container_image is None else 'wait -n "${CONTAINER_PIDS[@]}"'}
 """
     # fmt: on
     # pylint: enable=line-too-long

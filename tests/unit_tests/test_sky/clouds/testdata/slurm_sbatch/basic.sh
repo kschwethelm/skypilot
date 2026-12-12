@@ -39,6 +39,9 @@ cleanup() {
     # that this srun will run on the same subset of nodes as the srun
     # that created the sky directories.
     srun --overlap --nodes=1 rm -rf /tmp/test-cluster-no-container /tmp/test-cluster-no-container.exitcode."${SLURM_JOB_ID}"
+    # Once the job hits its time limit, srun can no longer start steps. The
+    # batch script runs on the head node, so remove its copy directly.
+    rm -rf /tmp/test-cluster-no-container /tmp/test-cluster-no-container.exitcode."${SLURM_JOB_ID}"
     # A stop publishes the snapshot manifest before cancellation. Keep the
     # logs referenced by the jobs database that start will restore.
     if [ -f /home/testuser/.sky_snapshots/test-cluster-no-container/manifest.json ]; then
@@ -101,4 +104,7 @@ touch /home/testuser/.sky_clusters/test-cluster-no-container/.hushlogin
 touch /home/testuser/.sky_clusters/test-cluster-no-container/.sky_sbatch_ready
 # Host-side keeper step that starts skylet and restarts it if it dies.
 ( while true; do SKY_HEAD_NODE=$SLURMD_NODENAME; [ -n "$SKY_HEAD_NODE" ] && srun --overlap --jobid=$SLURM_JOB_ID --nodes=1 --ntasks=1 --job-name=sky-skylet-keeper --nodelist=$SKY_HEAD_NODE bash -c 'while true; do if [ -f /tmp/test-cluster-no-container/.sky/skylet_start ]; then HOME=/home/testuser/.sky_clusters/test-cluster-no-container bash /tmp/test-cluster-no-container/.sky/skylet_start; fi; sleep 5; done'; sleep 5; done ) &
-sleep infinity
+# Wait in the background so the TERM trap runs as soon as the signal arrives.
+# At the time limit Slurm signals only this shell, and bash defers traps
+# until a foreground child exits.
+sleep infinity & wait $!
