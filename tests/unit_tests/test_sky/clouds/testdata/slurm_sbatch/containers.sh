@@ -28,20 +28,21 @@ cleanup() {
         kill $(cat "/tmp/test-cluster/.sky/skylet_pid") 2>/dev/null || true
     fi
     echo "Cleaning up sky directories..."
+    # The batch script runs on the head node, so remove its copy directly and
+    # first: at the time limit srun can no longer start steps, and Slurm kills
+    # the job once its KillWait has passed.
+    rm -rf /tmp/test-cluster /tmp/test-cluster.exitcode."${SLURM_JOB_ID}"
     # Remove the per-node enroot container, if it exists.
     # This is only needed when container_scope=global.
     # When container_scope=job, named containers are removed automatically
     # at the end of the Slurm job, see: https://github.com/NVIDIA/pyxis/wiki/Setup#slurm-epilog
-    srun --overlap --nodes=1 --ntasks-per-node=1 enroot remove -f pyxis_test-cluster 2>/dev/null || true
+    timeout 10 srun --overlap --nodes=1 --ntasks-per-node=1 enroot remove -f pyxis_test-cluster 2>/dev/null || true
     # Clean up sky runtime directory on each node.
     # NOTE: We can do this because --nodes for both this srun and the
     # sbatch is the same number. Otherwise, there are no guarantees
     # that this srun will run on the same subset of nodes as the srun
     # that created the sky directories.
-    srun --overlap --nodes=1 rm -rf /tmp/test-cluster /tmp/test-cluster.exitcode."${SLURM_JOB_ID}"
-    # Once the job hits its time limit, srun can no longer start steps. The
-    # batch script runs on the head node, so remove its copy directly.
-    rm -rf /tmp/test-cluster /tmp/test-cluster.exitcode."${SLURM_JOB_ID}"
+    timeout 10 srun --overlap --nodes=1 rm -rf /tmp/test-cluster /tmp/test-cluster.exitcode."${SLURM_JOB_ID}"
     # A stop publishes the snapshot manifest before cancellation. Keep the
     # logs referenced by the jobs database that start will restore.
     if [ -f /home/testuser/.sky_snapshots/test-cluster/manifest.json ]; then

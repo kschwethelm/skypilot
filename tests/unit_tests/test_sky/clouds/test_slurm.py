@@ -2755,11 +2755,13 @@ srun() {{
         # A foreground `sleep` would defer the trap until SIGKILL.
         assert script.endswith('sleep infinity & wait $!\n')
         runtime_dir = '/tmp/test-timeout'
-        srun_rm = f'srun --overlap --nodes=1 rm -rf {runtime_dir} '
+        srun_rm = f'timeout 10 srun --overlap --nodes=1 rm -rf {runtime_dir} '
         local_rm = f'\n    rm -rf {runtime_dir} '
-        # srun cannot start steps after the time limit, so the head node's
-        # runtime dir is also removed directly.
-        assert script.index(srun_rm) < script.index(local_rm)
+        enroot_rm = 'timeout 10 srun --overlap --nodes=1 --ntasks-per-node=1 enroot remove'
+        # srun cannot start steps after the time limit, and Slurm kills the job
+        # after KillWait, so the head node's runtime dir is removed directly
+        # before any srun call, and every srun call is bounded.
+        assert script.index(local_rm) < script.index(enroot_rm) < script.index(srun_rm)
 
     @patch('sky.provision.slurm.instance._wait_for_job_nodes')
     @patch('sky.provision.slurm.instance.slurm_utils.get_proctrack_type')
